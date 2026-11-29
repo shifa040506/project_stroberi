@@ -19,12 +19,14 @@ latest_result = {
     "penyakit_daun": "Menunggu Gambar",
     "penyakit_confidence": 0,
     "disease_confidence": 0,
+    "kematangan_buah": "Menunggu Gambar",
+    "kematangan_confidence": 0,
     "model": "MobileNetV2",
 }
 
 latest_sensor = {
-    "suhu": 0.0,
-    "kelembapan_tanah": 0,
+    "suhu": None,
+    "kelembapan_tanah": None,
     "kipas": "OFF",
     "pompa": "OFF",
     "mode": "AUTO",

@@ -4,10 +4,20 @@ from datetime import datetime
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
-from flask import Blueprint, request, jsonify
+import mysql.connector
+from flask import Blueprint, g, request, jsonify
 
+from auth_backend import login_required
+from parameter_backend import _db_error, save_report_for_user
 from roi_backend import load_keras_model_safe, predict_fruit_ripeness
-from state import BASE_DIR, LATEST_IMAGE, LATEST_CROP_DAUN_IMAGE, lock
+from state import (
+    BASE_DIR,
+    LATEST_IMAGE,
+    LATEST_CROP_DAUN_IMAGE,
+    latest_result,
+    latest_sensor,
+    lock,
+)
 
 leaf_mobile_bp = Blueprint("leaf_mobile", __name__)
 
@@ -194,6 +204,7 @@ def process_leaf_roi():
 
 
 @leaf_mobile_bp.route("/api/predict-disease", methods=["POST"])
+@login_required
 def predict_disease_mobile():
     try:
         uploaded = request.files.get("file") or request.files.get("image")
@@ -201,8 +212,38 @@ def predict_disease_mobile():
             return jsonify({"error": "File gambar tidak ditemukan."}), 400
 
         img = ImageOps.exif_transpose(Image.open(uploaded.stream)).convert("RGB")
+        img.save(LATEST_IMAGE, format="JPEG", quality=95)
         img.save(LATEST_CROP_DAUN_IMAGE, format="JPEG", quality=95)
         leaf_status, leaf_conf, leaf_probs = predict_leaf_disease(img)
+        waktu_sekarang = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with lock:
+            latest_result.update({
+                "status": "success",
+                "waktu": waktu_sekarang,
+                "penyakit_daun": leaf_status,
+                "penyakit_confidence": leaf_conf,
+                "disease_confidence": leaf_conf,
+                "image_url": f"/static/latest.jpg?t={int(datetime.now().timestamp())}",
+            })
+            sensor = dict(latest_sensor)
+        if sensor.get("waktu") in (None, "-"):
+            suhu_udara = kelembaban_tanah = None
+        else:
+            suhu_udara = sensor.get("suhu")
+            kelembaban_tanah = sensor.get("kelembapan_tanah")
+        if not save_report_for_user(
+            g.user["id"],
+            jenis="deteksi",
+            foto_path="static/latest.jpg",
+            penyakit_daun=leaf_status,
+            penyakit_confidence=leaf_conf,
+            suhu_udara=suhu_udara,
+            kelembaban_tanah=kelembaban_tanah,
+        ):
+            return jsonify({
+                "status": "error",
+                "error": "Lengkapi profil kebun sebelum menyimpan laporan.",
+            }), 409
 
         return jsonify({
             "status": "success",
@@ -212,10 +253,14 @@ def predict_disease_mobile():
             "confidence": leaf_conf,
             "probabilities": leaf_probs,
         }), 200
+    except mysql.connector.Error:
+        return _db_error()
     except Exception as e:
         return jsonify({"status": "error", "error": str(e)}), 500
 
+
 @leaf_mobile_bp.route("/api/predict-fruit", methods=["POST"])
+@login_required
 def predict_fruit_mobile():
     try:
         uploaded = request.files.get("file") or request.files.get("image")
@@ -227,17 +272,51 @@ def predict_fruit_mobile():
 
         fruit_class, confidence, crop_detected, probabilities = predict_fruit_ripeness(img)
         ts_cache = int(datetime.now().timestamp())
+        confidence_percent = round(confidence * 100, 2)
+        waktu_sekarang = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with lock:
+            latest_result.update({
+                "status": "success",
+                "waktu": waktu_sekarang,
+                "kelas": fruit_class,
+                "confidence": confidence,
+                "confidence_percent": confidence_percent,
+                "kematangan_buah": fruit_class,
+                "kematangan_confidence": confidence_percent,
+                "image_url": f"/static/latest.jpg?t={ts_cache}",
+            })
+            sensor = dict(latest_sensor)
+        if sensor.get("waktu") in (None, "-"):
+            suhu_udara = kelembaban_tanah = None
+        else:
+            suhu_udara = sensor.get("suhu")
+            kelembaban_tanah = sensor.get("kelembapan_tanah")
+        if not save_report_for_user(
+            g.user["id"],
+            jenis="deteksi",
+            foto_path="static/latest.jpg",
+            kematangan_buah=fruit_class,
+            kematangan_confidence=confidence_percent,
+            suhu_udara=suhu_udara,
+            kelembaban_tanah=kelembaban_tanah,
+        ):
+            return jsonify({
+                "status": "error",
+                "error": "Lengkapi profil kebun sebelum menyimpan laporan.",
+            }), 409
 
         return jsonify({
             "status": "success",
             "model": "MobileNetV2",
             "versi_model": "best_mobilenetv2_strawberry.keras",
             "kondisi_buah": fruit_class,
-            "confidence": round(confidence * 100, 2),
+            "confidence": confidence_percent,
             "crop_detected": crop_detected,
             "probabilities": probabilities,
             "image_url": f"/static/latest.jpg?t={ts_cache}",
             "cropped_url": f"/static/latest_crop.jpg?t={ts_cache}",
         }), 200
+    except mysql.connector.Error:
+        return _db_error()
     except Exception as e:
         return jsonify({"status": "error", "error": str(e)}), 500

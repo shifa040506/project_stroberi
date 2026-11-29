@@ -105,6 +105,186 @@ def _serialize(row):
     }
 
 
+def _update_daily_summary(cursor, profile_id):
+    cursor.execute("SELECT CURRENT_DATE() AS tanggal")
+    today = cursor.fetchone()["tanggal"]
+
+    cursor.execute(
+        "SELECT COUNT(*) AS jumlah_sensor, AVG(suhu_udara) AS rata_suhu_udara, "
+        "AVG(kelembaban_tanah) AS rata_kelembaban_tanah FROM laporan "
+        "WHERE kebun_id=%s AND jenis='sensor' AND DATE(waktu_pencatatan)=%s",
+        (profile_id, today),
+    )
+    sensor = cursor.fetchone()
+    cursor.execute(
+        "SELECT COUNT(*) AS jumlah_deteksi FROM laporan WHERE kebun_id=%s "
+        "AND jenis IN ('deteksi','gabungan') AND DATE(waktu_pencatatan)=%s "
+        "AND (penyakit_daun IS NOT NULL OR kematangan_buah IS NOT NULL)",
+        (profile_id, today),
+    )
+    detections = cursor.fetchone()["jumlah_deteksi"]
+
+    common = {}
+    for field in ("penyakit_daun", "kematangan_buah"):
+        cursor.execute(
+            f"SELECT {field}, COUNT(*) AS jumlah FROM laporan WHERE kebun_id=%s "
+            f"AND DATE(waktu_pencatatan)=%s AND {field} IS NOT NULL "
+            f"AND jenis IN ('deteksi','gabungan') "
+            f"GROUP BY {field} ORDER BY jumlah DESC, {field} LIMIT 1",
+            (profile_id, today),
+        )
+        row = cursor.fetchone()
+        common[field] = row[field] if row else None
+
+    parts = [f"Ringkasan {today.isoformat()}."]
+    if sensor["jumlah_sensor"]:
+        parts.append(
+            f"{sensor['jumlah_sensor']} pembacaan sensor; rata-rata suhu udara "
+            f"{float(sensor['rata_suhu_udara']):.1f} °C dan kelembapan tanah "
+            f"{float(sensor['rata_kelembaban_tanah']):.1f}%."
+        )
+    else:
+        parts.append("Belum ada pembacaan sensor hari ini.")
+    if common["penyakit_daun"]:
+        parts.append(f"Deteksi daun terbanyak: {common['penyakit_daun']}.")
+    if common["kematangan_buah"]:
+        parts.append(f"Kematangan buah terbanyak: {common['kematangan_buah']}.")
+    if not detections:
+        parts.append("Belum ada deteksi foto hari ini.")
+    conclusion = " ".join(parts)
+
+    cursor.execute(
+        "INSERT INTO ringkasan_harian (kebun_id, tanggal, jumlah_sensor, "
+        "jumlah_deteksi, rata_suhu_udara, rata_kelembaban_tanah, "
+        "penyakit_daun_terbanyak, kematangan_buah_terbanyak, kesimpulan) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON DUPLICATE KEY UPDATE jumlah_sensor=VALUES(jumlah_sensor), "
+        "jumlah_deteksi=VALUES(jumlah_deteksi), "
+        "rata_suhu_udara=VALUES(rata_suhu_udara), "
+        "rata_kelembaban_tanah=VALUES(rata_kelembaban_tanah), "
+        "penyakit_daun_terbanyak=VALUES(penyakit_daun_terbanyak), "
+        "kematangan_buah_terbanyak=VALUES(kematangan_buah_terbanyak), "
+        "kesimpulan=VALUES(kesimpulan)",
+        (
+            profile_id,
+            today,
+            sensor["jumlah_sensor"],
+            detections,
+            sensor["rata_suhu_udara"],
+            sensor["rata_kelembaban_tanah"],
+            common["penyakit_daun"],
+            common["kematangan_buah"],
+            conclusion,
+        ),
+    )
+
+
+def _insert_report(
+    cursor,
+    profile_id,
+    *,
+    jenis,
+    sumber="api",
+    foto_path=None,
+    penyakit_daun=None,
+    penyakit_confidence=None,
+    kematangan_buah=None,
+    kematangan_confidence=None,
+    suhu_udara=None,
+    kelembaban_tanah=None,
+):
+    cursor.execute(
+        "INSERT INTO laporan (kebun_id, jenis, sumber, foto_path, "
+        "penyakit_daun, penyakit_confidence, kematangan_buah, "
+        "kematangan_confidence, suhu_udara, kelembaban_tanah) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            profile_id,
+            jenis,
+            sumber,
+            foto_path,
+            penyakit_daun,
+            penyakit_confidence,
+            kematangan_buah,
+            kematangan_confidence,
+            suhu_udara,
+            kelembaban_tanah,
+        ),
+    )
+    _update_daily_summary(cursor, profile_id)
+
+
+def save_report_for_user(user_id, **report):
+    with _db() as (_, cursor):
+        cursor.execute(
+            "SELECT id FROM profil_kebun WHERE user_id=%s ORDER BY id LIMIT 1",
+            (user_id,),
+        )
+        profile = cursor.fetchone()
+        if profile is None:
+            return False
+        _insert_report(cursor, profile["id"], **report)
+    return True
+
+
+def _device_profile(cursor, kode_perangkat):
+    if kode_perangkat:
+        cursor.execute(
+            "SELECT id FROM profil_kebun WHERE kode_perangkat=%s LIMIT 1",
+            (kode_perangkat,),
+        )
+        return cursor.fetchone()
+    cursor.execute("SELECT id FROM profil_kebun ORDER BY id LIMIT 2")
+    profiles = cursor.fetchall()
+    return profiles[0] if len(profiles) == 1 else None
+
+
+def save_report_for_device(kode_perangkat, **report):
+    with _db() as (_, cursor):
+        profile = _device_profile(cursor, kode_perangkat)
+        if profile is None:
+            return False
+        _insert_report(cursor, profile["id"], **report)
+    return True
+
+
+def save_sensor_report_for_device(
+    kode_perangkat,
+    *,
+    suhu_udara,
+    kelembaban_tanah,
+    sumber="api",
+):
+    with _db() as (_, cursor):
+        profile = _device_profile(cursor, kode_perangkat)
+        if profile is None:
+            return False
+        cursor.execute(
+            "SELECT suhu_udara, kelembaban_tanah FROM laporan "
+            "WHERE kebun_id=%s AND jenis='sensor' "
+            "AND DATE(waktu_pencatatan)=CURRENT_DATE() "
+            "ORDER BY waktu_pencatatan DESC, id DESC LIMIT 1",
+            (profile["id"],),
+        )
+        previous = cursor.fetchone()
+        if previous is not None and (
+            previous["suhu_udara"] is not None
+            and float(previous["suhu_udara"]) == round(float(suhu_udara), 1)
+            and previous["kelembaban_tanah"] is not None
+            and int(previous["kelembaban_tanah"]) == int(kelembaban_tanah)
+        ):
+            return True
+        _insert_report(
+            cursor,
+            profile["id"],
+            jenis="sensor",
+            sumber=sumber,
+            suhu_udara=suhu_udara,
+            kelembaban_tanah=kelembaban_tanah,
+        )
+    return True
+
+
 def _body():
     value = request.get_json(silent=True)
     return value if isinstance(value, dict) else {}
@@ -361,6 +541,43 @@ def history_list():
             "status": "success",
             "hari": days,
             "laporan": [_serialize(row) for row in items],
+        })
+    except mysql.connector.Error:
+        return _db_error()
+
+
+@garden_bp.get("/ringkasan-harian")
+@login_required
+def daily_summary_list():
+    try:
+        days = int(request.args.get("hari", "7"))
+    except ValueError:
+        return jsonify({"status": "error", "error": "Filter hari harus 1, 7, atau 30."}), 400
+    if days not in {1, 7, 30}:
+        return jsonify({"status": "error", "error": "Filter hari harus 1, 7, atau 30."}), 400
+
+    try:
+        with _db() as (_, cursor):
+            profile = _profile(cursor)
+            if profile is None:
+                return jsonify({
+                    "status": "error",
+                    "error": "Lengkapi profil kebun untuk melihat ringkasan.",
+                }), 409
+            cursor.execute(
+                "SELECT tanggal, jumlah_sensor, jumlah_deteksi, rata_suhu_udara, "
+                "rata_kelembaban_tanah, penyakit_daun_terbanyak, "
+                "kematangan_buah_terbanyak, kesimpulan, updated_at "
+                "FROM ringkasan_harian WHERE kebun_id=%s "
+                "AND tanggal >= DATE_SUB(CURDATE(), INTERVAL %s DAY) "
+                "ORDER BY tanggal DESC",
+                (profile["id"], days - 1),
+            )
+            summaries = cursor.fetchall()
+        return jsonify({
+            "status": "success",
+            "hari": days,
+            "ringkasan": [_serialize(row) for row in summaries],
         })
     except mysql.connector.Error:
         return _db_error()

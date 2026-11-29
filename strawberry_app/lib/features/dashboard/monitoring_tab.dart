@@ -23,6 +23,8 @@ class _MonitoringTabState extends State<MonitoringTab> {
   String _fan = 'OFF';
   String _pump = 'OFF';
   String _updated = '-';
+  String _mode = 'AUTO';
+  String? _pendingControl;
   Uint8List? _leafImage;
   Uint8List? _fruitImage;
   String _leafDiagnosis = '';
@@ -47,14 +49,25 @@ class _MonitoringTabState extends State<MonitoringTab> {
 
   Future<void> _fetchSensor() async {
     try {
-      final data = await context.read<AuthState>().api.get('/api/sensor');
+      final api = context.read<AuthState>().api;
+      final data = await api.get('/api/sensor');
+      final control = await api.get('/api/control');
       if (!mounted) return;
       setState(() {
-        _temperature = '${data['suhu'] ?? '--'} °C';
-        _soil = '${data['kelembapan_tanah'] ?? '--'} %';
-        _fan = '${data['kipas'] ?? 'OFF'}';
-        _pump = '${data['pompa'] ?? 'OFF'}';
+        _temperature = data['suhu'] == null ? '--' : '${data['suhu']} °C';
+        _soil = data['kelembapan_tanah'] == null
+            ? '--'
+            : '${data['kelembapan_tanah']} %';
         _updated = '${data['waktu'] ?? '-'}';
+        _mode = '${control['mode'] ?? data['mode'] ?? 'AUTO'}'.toUpperCase();
+        final fanReading = '${data['kipas'] ?? 'OFF'}';
+        final pumpReading = '${data['pompa'] ?? 'OFF'}';
+        _fan = _mode == 'MANUAL' && !fanReading.startsWith('ON (1s)')
+            ? '${control['kipas_manual'] ?? fanReading}'
+            : fanReading;
+        _pump = _mode == 'MANUAL' && !pumpReading.startsWith('ON (1s)')
+            ? '${control['pompa_manual'] ?? pumpReading}'
+            : pumpReading;
         _connected = true;
       });
     } on ApiException {
@@ -63,6 +76,8 @@ class _MonitoringTabState extends State<MonitoringTab> {
   }
 
   Future<void> _control(String device, String action) async {
+    if (_pendingControl != null) return;
+    setState(() => _pendingControl = device);
     try {
       await context.read<AuthState>().api.post('/api/control', {
         'device': device,
@@ -80,6 +95,8 @@ class _MonitoringTabState extends State<MonitoringTab> {
           context,
         ).showSnackBar(SnackBar(content: Text(error.pesan)));
       }
+    } finally {
+      if (mounted) setState(() => _pendingControl = null);
     }
   }
 
@@ -477,6 +494,7 @@ class _MonitoringTabState extends State<MonitoringTab> {
                   ),
                   const SizedBox(height: 4),
                   Text('Diperbarui $_updated'),
+                  Text('Mode backend: ${_modeLabel()}'),
                 ],
               ),
             ),
@@ -524,6 +542,7 @@ class _MonitoringTabState extends State<MonitoringTab> {
     Color color,
   ) {
     final isOn = status.startsWith('ON');
+    final controlPending = _pendingControl != null;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -553,33 +572,63 @@ class _MonitoringTabState extends State<MonitoringTab> {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () => _control(device, 'PULSE_1S'),
+                    onPressed: controlPending
+                        ? null
+                        : () => _control(device, 'PULSE_1S'),
                     child: const Text('1 Detik'),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: FilledButton(
-                    onPressed: () => _control(device, 'ON'),
-                    child: const Text('ON'),
-                  ),
+                  child: isOn
+                      ? FilledButton(
+                          onPressed: controlPending
+                              ? null
+                              : () => _control(device, 'ON'),
+                          child: const Text('ON'),
+                        )
+                      : OutlinedButton(
+                          onPressed: controlPending
+                              ? null
+                              : () => _control(device, 'ON'),
+                          child: const Text('ON'),
+                        ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => _control(device, 'OFF'),
-                    child: const Text('OFF'),
-                  ),
+                  child: isOn
+                      ? OutlinedButton(
+                          onPressed: controlPending
+                              ? null
+                              : () => _control(device, 'OFF'),
+                          child: const Text('OFF'),
+                        )
+                      : FilledButton(
+                          onPressed: controlPending
+                              ? null
+                              : () => _control(device, 'OFF'),
+                          child: const Text('OFF'),
+                        ),
                 ),
               ],
             ),
             TextButton(
-              onPressed: () => _control('system', 'AUTO'),
-              child: const Text('Kembali ke Auto'),
+              onPressed: controlPending
+                  ? null
+                  : () => _control('system', 'AUTO'),
+              child: Text(
+                _mode == 'AUTO' ? 'Mode otomatis aktif' : 'Kembali ke Auto',
+              ),
             ),
           ],
         ),
       ),
     );
   }
+
+  String _modeLabel() => switch (_mode) {
+    'AUTO' => 'Otomatis',
+    'MANUAL' => 'Manual',
+    _ => _mode,
+  };
 }

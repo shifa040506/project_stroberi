@@ -228,6 +228,12 @@ API kebun memakai tabel `parameter_sensor`, `profil_kebun`, dan `laporan` yang s
 
 Semua endpoint tersebut membutuhkan token `Bearer` dari autentikasi. Ambang sensor hanya disimpan dan dibaca melalui SQL; pengiriman konfigurasi ke MQTT/Firebase belum dilakukan oleh endpoint ini.
 
+Laporan sensor disimpan oleh `POST /api/sensor` ketika nilai suhu atau kelembapan berubah. Jika lebih dari satu profil kebun terdaftar, payload perangkat perlu menyertakan `kode_perangkat` yang cocok dengan profil. Prediksi aplikasi pada `POST /api/predict-disease` dan `/api/predict-fruit` membutuhkan token login dan menyimpan laporan ke profil akun; `foto_path` menunjuk ke `static/latest.jpg`, sedangkan suhu udara dan kelembapan tanah diambil dari pembacaan sensor terakhir. Prediksi kamera gabungan juga disimpan ke tabel laporan; perangkat dapat menyertakan `kode_perangkat` sebagai field form jika beberapa profil terdaftar.
+
+`GET /api/sensor` membaca `suhu` dan `tanah` langsung dari Firebase pada path `FIREBASE_LATEST_PATH` (default `sensor_greenhouse/latest`) dan memetakannya ke `suhu` serta `kelembapan_tanah`. Topik MQTT `sensor/suhu` atau `sensor/suhu_udara` dan `sensor/tanah`, `sensor/soil`, atau `sensor/kelembapan_tanah` juga dipetakan. Data yang belum pernah diterima ditampilkan sebagai `--`, bukan nol.
+
+Jalankan `../skema_laporan_harian.sql` pada database aplikasi sebagai MySQL admin sebelum memakai ringkasan (akun Flask tidak memiliki izin `CREATE`). Flask memperbarui satu ringkasan per kebun per tanggal saat laporan sensor/deteksi masuk; ringkasan berisi jumlah data, rata-rata sensor, dan label deteksi terbanyak. Baca ringkasan melalui `GET /api/ringkasan-harian?hari=7`.
+
 ### 1.2 Jalankan skrip
 
 Simpan sebagai `backend/skema.sql`. **Ganti `GANTI_DENGAN_PASSWORD_KUAT`** sebelum menjalankan.

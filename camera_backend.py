@@ -2,17 +2,20 @@ import os
 from io import BytesIO
 from datetime import datetime
 import requests
+import mysql.connector
 from PIL import Image, ImageOps
 from flask import Blueprint, request, jsonify
 from firebase_admin import db
 
 from auth_backend import device_required
+from parameter_backend import _db_error, save_report_for_device
 from roi_backend import predict_fruit_ripeness
 from leaf_mobile_backend import predict_leaf_disease
 from state import (
     LATEST_IMAGE,
     LATEST_CROP_IMAGE,
     LATEST_CROP_DAUN_IMAGE,
+    lock,
     latest_result,
     latest_sensor,
 )
@@ -50,6 +53,8 @@ def predict():
             "kelas": predicted_class,
             "confidence": confidence,
             "confidence_percent": round(confidence * 100, 2),
+            "kematangan_buah": predicted_class,
+            "kematangan_confidence": round(confidence * 100, 2),
             "crop_detected": crop_detected,
             "penyakit_daun": leaf_status,
             "penyakit_confidence": leaf_conf,
@@ -59,8 +64,33 @@ def predict():
             "cropped_url": f"/static/latest_crop.jpg?t={ts_cache}",
             "probabilities": fruit_probs,
         }
-        latest_result.clear()
-        latest_result.update(result)
+        with lock:
+            latest_result.clear()
+            latest_result.update(result)
+            sensor = dict(latest_sensor)
+        if sensor.get("waktu") in (None, "-"):
+            suhu_udara = kelembaban_tanah = None
+        else:
+            suhu_udara = sensor.get("suhu")
+            kelembaban_tanah = sensor.get("kelembapan_tanah")
+        if not save_report_for_device(
+            request.form.get("kode_perangkat"),
+            jenis="gabungan",
+            foto_path="static/latest.jpg",
+            penyakit_daun=leaf_status,
+            penyakit_confidence=leaf_conf,
+            kematangan_buah=predicted_class,
+            kematangan_confidence=round(confidence * 100, 2),
+            suhu_udara=suhu_udara,
+            kelembaban_tanah=kelembaban_tanah,
+        ):
+            return jsonify({
+                "status": "error",
+                "error": (
+                    "Profil perangkat tidak ditemukan. Isi kode_perangkat "
+                    "atau pastikan hanya satu profil kebun terdaftar."
+                ),
+            }), 409
 
         try:
             db.reference("riwayat_strawberry").push({
@@ -74,6 +104,8 @@ def predict():
             print("Gagal Firebase:", fb_err)
 
         return jsonify(result), 200
+    except mysql.connector.Error:
+        return _db_error()
     except Exception as e:
         return jsonify({"status": "error", "error": str(e)}), 500
 

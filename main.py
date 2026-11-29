@@ -17,7 +17,7 @@ from ai_backend import create_ai_routes
 from parameter_backend import garden_bp
 from roi_backend import roi_bp
 from web_backend import web_bp
-from iot_sensor_backend import iot_bp
+from iot_sensor_backend import iot_bp, update_sensor_from_mqtt
 from camera_backend import camera_bp
 from leaf_mobile_backend import leaf_mobile_bp
 
@@ -155,7 +155,7 @@ def _on_mqtt_message(client, userdata, msg):
         "time": time.time(),
     }
     mqtt_data[msg.topic] = entry
-    latest_sensor[msg.topic] = parsed
+    update_sensor_from_mqtt(msg.topic, parsed, waktu_str)
     _sync_mqtt_to_firebase(msg.topic, parsed, waktu_str)
     print(f"[MQTT -> Firebase] {msg.topic} -> {parsed} ({waktu_str})")
 
